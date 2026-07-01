@@ -78,20 +78,71 @@ legend `{{uv_threadpool_size}}`).
 
 ## Findings
 
-_Numbers below are from a dry run (`VUS=20 DURATION=10s`), not the full sweep
-(`VUS=100 DURATION=40s`) — useful as a sanity check, not final results._
+_Single-machine run (macOS, k6 co-located with the app), ELU/loop-delay measured
+over each run's steady-state sustain window from Prometheus. Numbers are from
+short 15s runs and are noisy in absolute terms — read the **relative** contrasts
+and trends, which are stable. Idle ELU baseline measured ~0.01–0.02._
 
-- `k6_http_req_duration_p95` (large tier, 20 VUs): `/fs/sync` ≈ 29.7ms vs
-  `/fs/async` ≈ 22.8ms — sync is slower under concurrency because it blocks the
-  event loop and serializes requests; async overlaps I/O.
-- `/crypto/encrypt` p95 latency scaled with payload size at `UV_THREADPOOL_SIZE=4`:
-  small ≈ 2.2ms, medium ≈ 4.2ms, large ≈ 17.1ms.
-- `nodejs_eventloop_utilization_ratio` observed in the 0.09–0.55 range across
-  the dry run, confirming the metric is live and varies with load (baseline
-  ~0.1 idle, rising under the fs/crypto load stages).
+**Measurement gotcha:** the OTel Collector's Prometheus exporter keeps serving a
+killed process's last value until `metric_expiration` (default 5m), so restarting
+the app leaves a **frozen duplicate series** behind. Restart the collector
+(`docker compose restart otel-collector`) before each new app instance, or filter
+by a unique per-process label, or your queries will read stale values.
 
-Re-run with `VUS=100 DURATION=40s ./run-experiments.sh` (the defaults) and the
-`UV_THREADPOOL_SIZE` sweep for the full picture, then update this section.
+### Experiment 1 — `readFileSync` vs `promises.readFile` (16 MB file, TP=4)
+
+| VUs | metric | `/fs/sync` | `/fs/async` |
+|----:|--------|-----------:|------------:|
+| 10  | ELU (sustain avg) | 0.62 | 0.65 |
+| 10  | loop delay p99 max | 34 ms | **12 ms** |
+| 50  | ELU (sustain avg) | 0.68 | 0.70 |
+| 50  | loop delay p99 max | **137 ms** | **18 ms** |
+| 50  | throughput | 580 req/s | **668 req/s** |
+
+- The **ELU ratio** for sync vs async converges (~0.68 vs 0.70 at 50 VUs) — on a
+  single CPU-contended box, HTTP request handling keeps the loop ~70% busy either
+  way, so ELU alone barely separates them.
+- **Event-loop delay p99** is the clean discriminator: `readFileSync` blocks the
+  loop → **137 ms** p99 delay at 50 VUs, while `promises.readFile` stays
+  responsive at **~18 ms** under identical load. Async also sustains higher
+  throughput.
+- ELU **scales with concurrency** and plateaus (~0.4 → 0.62 → 0.68 for sync as
+  VUs go 2 → 10 → 50); the plateau is the co-located single-machine ceiling.
+
+### Experiment 2 — async AES-256-GCM (4 MB payload, libuv threadpool)
+
+Payload/concurrency scaling at `UV_THREADPOOL_SIZE=4`:
+
+| VUs | ELU (sustain avg) | loop delay p99 max | throughput |
+|----:|------------------:|-------------------:|-----------:|
+| 4   | 0.70 | 33 ms | 929 req/s |
+| 16  | 0.70 | 23 ms | **1696 req/s** (peak) |
+| 64  | 0.71 | **96 ms** | 1290 req/s (regresses) |
+
+`UV_THREADPOOL_SIZE` sweep at fixed VUs=64:
+
+| TP | ELU (sustain avg) | loop delay p99 max | throughput |
+|---:|------------------:|-------------------:|-----------:|
+| 2  | 0.61 | 56 ms | 1446 req/s |
+| 4  | 0.61 | 120 ms | 1444 req/s |
+| 8  | 0.59 | 47 ms | 1460 req/s |
+| 16 | 0.55 | 131 ms | 1471 req/s |
+
+- Because encryption is **offloaded to the threadpool**, main-thread ELU stays
+  ~0.6–0.7 and does **not** blow up with load — the event loop is not the
+  bottleneck.
+- When concurrency exceeds the threadpool size (64 VUs ≫ 4 threads), work
+  **queues on the pool**: throughput regresses (1696 → 1290 req/s) and loop-delay
+  p99 spikes (23 → 96 ms). The symptom of threadpool saturation is
+  latency/throughput degradation, not high ELU.
+- Growing `UV_THREADPOOL_SIZE` from 2 → 16 gives **~no throughput gain**
+  (~1450–1470 req/s throughout): AES-256-GCM is **CPU-bound**, so the cores are
+  already saturated at TP=2 and adding threads only oversubscribes the CPU (ELU
+  even drifts down 0.61 → 0.55). Threadpool sizing helps I/O-bound threadpool work
+  (fs, dns, zlib), not CPU-bound crypto on a core-limited box.
+
+_Reproduce/extend with `./run-experiments.sh` (host-run manual TP sweep) or adapt
+the concurrency-sweep driver used here._
 
 ## Teardown
 
