@@ -1,0 +1,10 @@
+node_modules
+.git
+fixtures
+docs
+.superpowers
+cdk.out
+infra
+k6
+*.log
+.DS_Store
