@@ -20,7 +20,7 @@ export async function createApp(): Promise<Express> {
 
 const isMain = process.argv[1] === fileURLToPath(import.meta.url);
 if (isMain) {
-  const port = Number(process.env.PORT ?? 3000);
+  const port = Number(process.env.PORT) || 3000;
   const app = await createApp();
   app.listen(port, () => {
     console.log(`event-loop-experiments listening on http://localhost:${port}`);
