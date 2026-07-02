@@ -144,6 +144,58 @@ Payload/concurrency scaling at `UV_THREADPOOL_SIZE=4`:
 _Reproduce/extend with `./run-experiments.sh` (host-run manual TP sweep) or adapt
 the concurrency-sweep driver used here._
 
+### Remote run (EC2 t4g.small, ap-south-1; k6 from a laptop)
+
+Same experiments driven against a remote instance (see `infra/`), so the load
+generator is **not** co-located with the app — removing the CPU contention that
+inflated the local ELU numbers. Latency laptop→Mumbai ~70 ms; box has 2 vCPU.
+
+Experiment 1 — `/fs/sync` vs `/fs/async` (16 MB), by concurrency:
+
+| VUs | ELU sync/async | **loop delay p99** sync/async | rps sync/async |
+|----:|:--------------:|:-----------------------------:|:--------------:|
+| 2  | 0.13 / 0.24 | 42 / 32 ms | 32 / 25 |
+| 10 | 0.31 / 0.39 | 135 / 37 ms | 67 / 59 |
+| 50 | 0.43 / 0.47 | **643 / 70 ms** | 75 / 94 |
+
+Experiment 2a — `/crypto/encrypt` (4 MB, TP=4), by concurrency:
+
+| VUs | ELU | loop delay p99 | rps |
+|----:|:---:|:--------------:|:---:|
+| 4  | 0.47 | 31 ms  | 58 |
+| 16 | 0.47 | 112 ms | 129 |
+| 64 | 0.50 | 247 ms | 154 |
+
+Experiment 2b — `/crypto/encrypt` (4 MB, VUs=64), `UV_THREADPOOL_SIZE` sweep:
+
+| TP | ELU avg | loop delay p99 | rps |
+|---:|--------:|---------------:|----:|
+| 2  | 0.61 | 241 ms | 155 |
+| 4  | 0.37 | 10 ms* | 150 |
+| 8  | 0.57 | 253 ms | 147 |
+| 16 | 0.57 | 250 ms | 148 |
+
+\*The TP=4 ELU/delay point is a measurement artifact (its Prometheus window
+caught a single sample after the container recreate) — disregard it; throughput
+is the reliable signal in this table.
+
+**Remote vs local — what changed and what held:**
+
+- **The sync-vs-async signal got sharper, not different.** Off-box load makes the
+  2-vCPU instance's `readFileSync` block the loop up to **643 ms** p99 at 50 VUs
+  vs **70 ms** async (~9×; local was 137 vs 18 ms). Async also out-throughputs
+  sync at high concurrency (94 vs 75 rps).
+- **ELU dropped and became load-proportional** (sync 0.13 → 0.31 → 0.43 as VUs
+  climb) instead of pinned ~0.7 by co-located k6 — confirming the local ELU
+  plateau was a measurement artifact of the co-located generator.
+- **ELU still does not separate sync from async** (0.43 vs 0.47 at 50 VUs). Across
+  both environments, **event-loop delay p99 is the true discriminator** for
+  blocking; ELU only tells you how busy the loop is.
+- **Threadpool sizing is irrelevant for this workload:** throughput is flat at
+  ~150 rps across `UV_THREADPOOL_SIZE` 2→16 because AES-256-GCM is CPU-bound and
+  the box has 2 cores — extra threads just oversubscribe the CPU. (Same
+  conclusion as the local sweep, starker on 2 vCPU.)
+
 ## Teardown
 
 ```bash
