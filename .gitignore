@@ -2,3 +2,7 @@ node_modules/
 fixtures/
 *.log
 .DS_Store
+
+# CDK build output + account-specific context lookup cache
+infra/cdk/cdk.out/
+infra/cdk/cdk.context.json
