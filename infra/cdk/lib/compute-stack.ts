@@ -71,6 +71,11 @@ export class ComputeStack extends cdk.Stack {
       "mkdir -p /usr/local/lib/docker/cli-plugins",
       "curl -fSL https://github.com/docker/compose/releases/latest/download/docker-compose-linux-aarch64 -o /usr/local/lib/docker/cli-plugins/docker-compose",
       "chmod +x /usr/local/lib/docker/cli-plugins/docker-compose",
+      // Buildx plugin — AL2023's `dnf install docker` does NOT include it, and
+      // `docker compose build` requires buildx >= 0.17. Without this, the on-box
+      // `up --build` fails with "compose build requires buildx 0.17.0 or later".
+      "curl -fSL https://github.com/docker/buildx/releases/download/v0.19.3/buildx-v0.19.3.linux-arm64 -o /usr/local/lib/docker/cli-plugins/docker-buildx",
+      "chmod +x /usr/local/lib/docker/cli-plugins/docker-buildx",
       "mkdir -p /opt/app",
       `aws s3 cp ${src.s3ObjectUrl} /opt/app/src.zip --region ${this.region}`,
       "unzip -q /opt/app/src.zip -d /opt/app",
